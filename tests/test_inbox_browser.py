@@ -3,11 +3,13 @@
 Run with TIKTOK_AUTOMATION_BROWSER_TESTS=1.
 """
 
+import asyncio
 import json
 import os
 
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
+from playwright.async_api import Error as PageError
 import pytest
 
 from inbox_automation import InboxError
@@ -53,9 +55,20 @@ async def test_read_and_send_in_the_real_browser(tmp_path, monkeypatch, older):
     app = web.Application()
     app.router.add_get("/ws/v2", line)
 
+    async def stall(request):
+        answer = web.StreamResponse(headers={"access-control-allow-origin": "https://www.tiktok.com", "access-control-allow-credentials": "true", "content-length": "10"})
+        await answer.prepare(request)
+        await answer.write(b"half")
+        await asyncio.sleep(5)
+        return answer
+
+    app.router.add_get("/stall", stall)
+
     async def respond(route):
         request, url = route.request, route.request.url
-        if "/message/send" in url:
+        if url.endswith("/stall"):
+            await route.continue_()  # to the invented server on this computer
+        elif "/message/send" in url:
             await route.fulfill(body=sent(request.post_data), headers={"access-control-allow-origin": "https://www.tiktok.com"})
         elif "/message/" in url:
             headers = {"access-control-allow-origin": "https://www.tiktok.com", "access-control-allow-credentials": "true", "access-control-allow-headers": "content-type"}
@@ -74,6 +87,8 @@ async def test_read_and_send_in_the_real_browser(tmp_path, monkeypatch, older):
         await context.route("**/*", respond)
         client = await TikTok(context, timeout=10).open()
         assert client.handle == "max" and FIRST in await client.shown()
+        with pytest.raises(PageError):  # an answer that stops halfway does not hold the page
+            await asyncio.wait_for(client.page.evaluate(inbox.FETCH, [str(server.make_url("/stall")), "GET", {}, None, 500]), 4)
         assert [m["text"] for m in await client.messages(FIRST)] == ["hello"]
         # News on the WebSocket makes the next look a real one.
         before = await client.shown()
@@ -87,7 +102,7 @@ async def test_read_and_send_in_the_real_browser(tmp_path, monkeypatch, older):
         assert await client.send(FIRST, TEXT, None) is None and mailbox.sent == []
         boundary = []
         found = await client.send(FIRST, " " + TEXT.replace("\n", "\r\n") + "\n", lambda: boundary.append(len(mailbox.sent)))
-        assert found == {"id": "90500.9999", "created_at": "1970-01-01T00:01:30.500Z"} or found["id"].endswith(".9999")
+        assert found == {"id": "90500.9999", "created_at": "1970-01-01T00:01:30.500Z"}
         assert boundary == [0] and mailbox.sent == [(FIRST, TEXT)]
         assert await client.send(NAMED["busy"], "typed twice", None) is None  # this page takes the focus away once
         assert (await client.send(NAMED["http"], "no WebSocket", lambda: None))["id"].endswith(".9999")

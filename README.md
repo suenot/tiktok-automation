@@ -43,12 +43,12 @@ A browser window opens. Sign in there; the window closes by itself. The password
 Every command prints one line of JSON to stdout; diagnostics go to stderr.
 
 ```sh
-tiktok-automation accounts
-tiktok-automation conversations --account main --limit 20
-tiktok-automation messages --account main --conversation 0:1:100:200 --limit 20 [--before MESSAGE_ID]
-tiktok-automation send --account main --conversation 0:1:100:200 --request-id hello-1 --text "Hello" [--dry-run]
-tiktok-automation status --account main --request-id hello-1
-tiktok-automation logout --account main
+uv run tiktok-automation accounts
+uv run tiktok-automation conversations --account main --limit 20
+uv run tiktok-automation messages --account main --conversation 0:1:100:200 --limit 20 [--before MESSAGE_ID]
+uv run tiktok-automation send --account main --conversation 0:1:100:200 --request-id hello-1 --text "Hello" [--dry-run]
+uv run tiktok-automation status --account main --request-id hello-1
+uv run tiktok-automation logout --account main
 ```
 
 | Exit code | Meaning |
@@ -58,7 +58,7 @@ tiktok-automation logout --account main
 | 3 | Failed before anything was sent |
 | 4 | The message left, but TikTok did not confirm it or refused it. Look at the conversation; the same request is never sent again |
 
-A `--request-id` names one message. Repeating the command returns the first result and does not send twice. `--dry-run` opens the conversation, types the message, checks it, clears the field and does not click Send.
+A `--request-id` names one message. Once the message has left, repeating the command returns the first result and does not send twice; a request that failed before that (exit code 3) is tried again. `--dry-run` opens the conversation, types the message, checks it, clears the field and does not click Send.
 
 Reading leaves a conversation unread on TikTok. Sending does not, and neither does `--dry-run`: both open the conversation in a tab of their own, and TikTok's page marks an open conversation as read.
 

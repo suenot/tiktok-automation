@@ -142,7 +142,10 @@ def framed(layout: dict, frame: bytes | str) -> dict | None:
     try:
         payload = decode(FRAME, frame.encode() if isinstance(frame, str) else frame)["payload"]
         if payload[:2] == b"\x1f\x8b":
-            payload = zlib.decompressobj(31).decompress(payload, MAX_PAYLOAD)
+            unpacking = zlib.decompressobj(31)
+            payload = unpacking.decompress(payload, MAX_PAYLOAD)
+            if not unpacking.eof:
+                return None  # too large, or cut short
         return decode(layout, payload) if payload else None
     except (ValueError, zlib.error):
         return None

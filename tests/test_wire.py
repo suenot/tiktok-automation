@@ -58,6 +58,10 @@ def test_a_compressed_frame_cannot_fill_the_memory(monkeypatch):
     monkeypatch.setattr(wire, "MAX_PAYLOAD", 1000)
     huge = wire.field(1, 500) + wire.field(3, 0) + wire.field(6, b"\x00" * 10_000_000)
     assert wire.framed(wire.ANSWER, wire.field(8, gzip.compress(huge))) is None
+    # Cut exactly between two fields, the first part would read as a whole answer.
+    monkeypatch.setattr(wire, "MAX_PAYLOAD", len(wire.field(1, 500)))
+    assert wire.framed(wire.ANSWER, wire.field(8, gzip.compress(huge))) is None
+    assert wire.framed(wire.ANSWER, wire.field(8, gzip.compress(answer(500))[:-9])) is None
 
 
 def test_the_invented_answers_are_the_same_protocol():

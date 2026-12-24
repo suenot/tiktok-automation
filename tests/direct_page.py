@@ -150,7 +150,8 @@ class Page:
         if script == VIEWER:
             return self.viewer
         assert script == FETCH
-        url, method, _, body = argument
+        url, method, _, body, limit = argument
+        assert limit > 0
         if method == "GET":
             return [200, b64encode(json.dumps(self.mailbox.people(url)).encode()).decode()]
         status, data = self.mailbox.read(url, b64decode(body))

@@ -29,10 +29,11 @@ def person(key, handle="", name="") -> dict:
 def profiles(answer) -> list[dict]:
     """People from an answer of the page's profile request."""
     users = answer.get("users") if isinstance(answer, dict) else None
-    users = users.values() if isinstance(users, dict) else users or []
+    users = list(users.values()) if isinstance(users, dict) else users
     found = []
-    for user in users:
-        user = (user or {}).get("im_user_profile") or user or {}
+    for user in users if isinstance(users, list) else []:
+        user = user if isinstance(user, dict) else {}
+        user = user["im_user_profile"] if isinstance(user.get("im_user_profile"), dict) else user
         key = user.get("user_id_str") or user.get("user_id")
         if key:
             found.append(person(key, user.get("unique_id"), user.get("nick_name")))

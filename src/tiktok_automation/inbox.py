@@ -41,12 +41,13 @@ SOON = 5                           # seconds until the second look after news: t
 OTHER_INBOXES = 3                  # seconds the page gets to ask for its groups and requests after its friends
 LIST_STILL = 10                    # seconds without a new row after which the page's list is complete
 CHECK_EVERY = 3                    # seconds between two looks for the sent message
+ANSWER_WITHIN = 20                 # seconds for one whole answer
 MAX_TEXT = 6000
 TRIES = 2                          # typing one message; nothing is sent before the field holds exactly the text
 KEPT = 50                          # conversations whose place in the history is remembered
 
-FETCH = """async ([url, method, headers, body]) => {
-  const answer = await fetch(url, {method, headers, credentials: 'include', body: body === null ? undefined : Uint8Array.from(atob(body), c => c.charCodeAt(0))});
+FETCH = """async ([url, method, headers, body, limit]) => {
+  const answer = await fetch(url, {method, headers, credentials: 'include', signal: AbortSignal.timeout(limit), body: body === null ? undefined : Uint8Array.from(atob(body), c => c.charCodeAt(0))});
   const blob = await answer.blob();
   const data = await new Promise((done, failed) => {
     const reader = new FileReader();
@@ -208,7 +209,7 @@ class TikTok(Client):
         if command == wire.HISTORY:
             address = f"https://{urlparse(address).netloc}{HISTORY_PATH}"
         body = b64encode(request(template, next(self._sequence))).decode()
-        status, data = await self.page.evaluate(FETCH, [address, "POST", PROTOBUF, body])
+        status, data = await self.page.evaluate(FETCH, [address, "POST", PROTOBUF, body, ANSWER_WITHIN * 1000])
         return answered(status, b64decode(data), command)
 
     async def _list(self, inbox: int, cursor=0) -> dict:
@@ -244,7 +245,7 @@ class TikTok(Client):
         for start in range(0, len(missing), PROFILES_AT_ONCE):
             asked = json.dumps(missing[start:start + PROFILES_AT_ONCE], separators=(",", ":"))
             try:
-                status, data = await self.page.evaluate(FETCH, [PROFILES + urlencode({"aid": WEB_APP, "user_ids": asked}), "GET", {}, None])
+                status, data = await self.page.evaluate(FETCH, [PROFILES + urlencode({"aid": WEB_APP, "user_ids": asked}), "GET", {}, None, ANSWER_WITHIN * 1000])
                 found = parse.profiles(json.loads(b64decode(data))) if status == 200 else []
             except (PageError, ValueError):
                 return
@@ -290,15 +291,18 @@ class TikTok(Client):
         kept = self._older.pop(conversation_id(conversation), None)
         going_on = before is not None and kept is not None and kept[0] == before
         rest, anchor = kept[1:] if going_on else await self._history(conversation)
-        found, passed = [], going_on or before is None
+        found, seen, passed = [], set(), going_on or before is None
         while True:
             for place, item in enumerate(rest):
+                if item["id"] in seen:
+                    continue  # the pages overlap
                 if not passed:
                     # The cursor itself, or the first message older than one that has been deleted since.
                     passed = item["id"] == before or message_time(item) < moment
                     if item["id"] == before or not passed:
                         continue
                 found.append(item)
+                seen.add(item["id"])
                 if len(found) == size:
                     self._older[conversation] = (item["id"], rest[place + 1:], anchor)
                     if len(self._older) > KEPT:
@@ -318,7 +322,7 @@ class TikTok(Client):
         _, info = await self._info(conversation)
         if parse.requested(info, self.me):
             raise InboxError("CANNOT_REPLY", "Accept this message request on TikTok before answering it.", 3)
-        known = {item["id"] for item in (await self._history(conversation))[0]}
+        known, _ = await self._history(conversation)
         # The page marks a conversation as read as soon as it is open, so it gets a tab that is closed right after.
         page, heard = await self.context.new_page(), asyncio.get_running_loop().create_future()
         try:
@@ -352,17 +356,19 @@ class TikTok(Client):
 
     @staticmethod
     async def _rows(page) -> list:
-        return await page.locator(ROW).evaluate_all(ROWS)
+        """Each row of the list with the conversation it holds and whether that one is open."""
+        rows = await page.query_selector_all(ROW)
+        return [(row, *about) for row, about in zip(rows, await page.evaluate(ROWS, rows))]
 
     async def _composer(self, page, conversation):
         """The message field of exactly this conversation."""
         await page.goto(INBOX, wait_until="domcontentloaded", timeout=self.timeout * 1000)
         self._stopped_at(page)
         started, rows, changed = time.monotonic(), [], time.monotonic()
-        while conversation not in (keys := [key for key, _ in rows]):
+        while not (row := next((row for row, key, _ in rows if key == conversation), None)):
             now = time.monotonic()
             if now - (changed if rows else started) > (LIST_STILL if rows else self.timeout):
-                if rows and not any(keys):
+                if rows and not any(key for _, key, _ in rows):
                     raise InboxError("UI_CHANGED", "TikTok's page no longer says which conversation is which; update tiktok-automation.", 3)
                 raise await why(page, InboxError("CONVERSATION_NOT_FOUND", "TikTok's page does not show this conversation in its list.", 3))
             await page.wait_for_timeout(300)
@@ -370,9 +376,7 @@ class TikTok(Client):
             if len(found) != len(rows):
                 changed = time.monotonic()
             rows = found
-        # The element itself, not its place: a new message moves the rows.
-        row = (await page.query_selector_all(ROW))[keys.index(conversation)]
-        await self._uncovered(row, "the conversation")
+        await self._uncovered(row, "the conversation")  # the element itself, not its place: a new message moves the rows
         await row.click(timeout=self.timeout * 1000)  # Camoufox itself draws the way of the hand to it
         await human.settle(page)
         await self._selected(page, conversation)
@@ -387,7 +391,7 @@ class TikTok(Client):
         return editor
 
     async def _selected(self, page, conversation):
-        if [key for key, selected in await self._rows(page) if selected] != [conversation]:
+        if [key for _, key, selected in await self._rows(page) if selected] != [conversation]:
             raise InboxError("UI_CHANGED", "TikTok's page opened another conversation, so nothing was sent.", 3)
 
     async def _post(self, page, editor, conversation, text, before_send) -> bool:
@@ -415,7 +419,11 @@ class TikTok(Client):
 
     async def _confirmed(self, conversation, text, known, heard) -> dict:
         """The sent message as TikTok keeps it. After the click nothing is known to be unsent, so every failure here is an uncertain one."""
-        deadline, looks = time.monotonic() + self.timeout, 0
+        deadline, ids, newest = time.monotonic() + self.timeout, {item["id"] for item in known}, max(map(message_time, known), default=0)
+
+        def new(item):  # a message deleted meanwhile brings an old one back into the newest page
+            return item["outgoing"] and item["id"] not in ids and message_time(item) >= newest and item["text"] == text
+
         while time.monotonic() < deadline:
             await asyncio.wait({heard}, timeout=CHECK_EVERY)
             sent = None
@@ -429,15 +437,12 @@ class TikTok(Client):
             except (InboxError, PageError):
                 found = []
             for item in found:
-                if item["id"].endswith(f".{sent['id']}") if sent and sent["id"] else item["outgoing"] and item["id"] not in known and item["text"] == text:
+                if item["id"].endswith(f".{sent['id']}") if sent and sent["id"] else new(item):
                     return {"id": item["id"], "created_at": item["created_at"]}
-            looks += 1
-            if sent and sent["id"] and looks >= 3:  # accepted, but the history lags: the time is this computer's
-                now = int(time.time() * 1000)
-                return {"id": f"{now}.{sent['id']}", "created_at": parse.iso(now)}
             if sent:
-                await asyncio.sleep(1)
-        raise InboxError("SUBMISSION_UNCERTAIN", "TikTok did not confirm the send; look at the conversation before another request.", 4)
+                await asyncio.sleep(1)  # accepted, but the history lags
+        raise InboxError("SUBMISSION_UNCERTAIN", "TikTok accepted the message, but does not show it in the conversation yet; look there before another request."
+                         if heard.done() else "TikTok did not confirm the send; look at the conversation before another request.", 4)
 
     @staticmethod
     async def _uncovered(control, description):

@@ -64,9 +64,10 @@ async def test_names_are_asked_for_once(page):
     assert [count for name, count in page.mailbox.asked if name == "names"] == [1]
 
 
-async def test_a_message_is_not_lost_without_names(page):
+@pytest.mark.parametrize("people", [["another form"], {"users": ["another form", None]}, {"users": "another form"}, {"users": 7}, {"users": {"a": {"im_user_profile": "x"}}}])
+async def test_a_message_is_not_lost_without_names(page, people):
     client = await opened(page)
-    page.mailbox.people = lambda _: ["another form"]
+    page.mailbox.people = lambda _: people
     assert (await client.messages(BUSY, 2))[1]["sender"] == {"id": ANN, "handle": "", "name": "TikTok"}
 
 
@@ -155,7 +156,48 @@ async def test_a_cursor_that_does_not_move_ends_the_history(page):
     client = await opened(page)
     page.mailbox.read = lambda *_: (200, answer(wire.HISTORY, history={"messages": [raw_message(1, 1000)], "next_cursor": 1_000_000, "has_more": 1}))
     client._infos[BUSY] = (0, wire.empty(wire.CONVERSATION) | {"id": BUSY})
-    assert len(await client.messages(BUSY)) == 2
+    assert len(await client.messages(BUSY)) == 1
+
+
+async def test_overlapping_pages_do_not_repeat_a_message(page):
+    letters = [raw_message(n, 1000 * n, text=f"text {n}") for n in range(1, 31)]
+    page.mailbox.chats[BUSY] = raw_chat(BUSY, letters)
+    client, read = await opened(page), page.mailbox.read
+
+    def overlapping(address, body):
+        status, data = read(address, body)
+        found = wire.decode(wire.ANSWER, data)
+        if found["command"] == wire.HISTORY and len(asked := [c for c, _ in page.mailbox.asked if c == wire.HISTORY]) == 1:
+            data = answer(wire.HISTORY, history={"messages": sorted(letters, key=lambda m: -m["index"])[:20], "next_cursor": letters[12]["index"], "has_more": 1})
+        return status, data
+
+    page.mailbox.read = overlapping
+    assert [m["text"] for m in await client.messages(BUSY, 30)] == [f"text {n}" for n in reversed(range(1, 31))]
+
+
+async def confirmed(client, text, known, heard=None):
+    future = asyncio.get_running_loop().create_future()
+    if heard:
+        future.set_result(wire.decode(wire.ANSWER, answer(wire.SEND, send=heard)))
+    return await client._confirmed(BUSY, text, known, future)
+
+
+async def test_a_sent_message_is_named_only_by_what_tiktok_keeps(page, monkeypatch):
+    monkeypatch.setattr(inbox, "CHECK_EVERY", 0.01)
+    client = await opened(page)
+    known, _ = await client._history(BUSY)
+    # Accepted, but not in the history: a time of this computer's would give the message a second name later.
+    with pytest.raises(InboxError) as failure:
+        await confirmed(client, "text 59", known, {"id": 9999, "status": 0})
+    assert (failure.value.code, failure.value.exit_code) == ("SUBMISSION_UNCERTAIN", 4) and "accepted" in failure.value.message
+    # Without TikTok's answer an older message with the same text is not the sent one, even when a deletion brings it back.
+    page.mailbox.chats[BUSY]["messages"].pop(0)
+    with pytest.raises(InboxError) as failure:
+        await confirmed(client, "text 39", known)
+    assert failure.value.code == "SUBMISSION_UNCERTAIN" and "accepted" not in failure.value.message
+    page.mailbox.post(BUSY, "text 39")
+    page.mailbox.chats[BUSY]["messages"][0]["create_time"] = 600_000
+    assert (await confirmed(client, "text 39", known))["id"] == "600000.9999" == (await client.messages(BUSY, 1))[0]["id"]
 
 
 @pytest.mark.parametrize("status,refusal,expected", [
