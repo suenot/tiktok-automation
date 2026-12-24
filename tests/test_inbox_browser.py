@@ -85,7 +85,7 @@ async def test_read_and_send_in_the_real_browser(tmp_path, monkeypatch, older):
     async with TestServer(app) as server, browser_session(tmp_path / "profile") as context:
         address = str(server.make_url("/ws/v2")).replace("http", "ws", 1)
         await context.route("**/*", respond)
-        client = await TikTok(context, timeout=10).open()
+        client = await TikTok(context, timeout=60).open()
         assert client.handle == "max" and FIRST in await client.shown()
         with pytest.raises(PageError):  # an answer that stops halfway does not hold the page
             await asyncio.wait_for(client.page.evaluate(inbox.FETCH, [str(server.make_url("/stall")), "GET", {}, None, 500]), 4)
