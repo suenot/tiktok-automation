@@ -4,18 +4,20 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tiktok-automation"
-version = "0.2.1"
-description = "Idempotent TikTok Studio video publisher through persistent Camoufox"
+version = "0.3.0"
+description = "TikTok from your own account: direct messages, and publishing videos through TikTok Studio"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "camoufox==0.5.7",
   "playwright==1.60.0",
+  "inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.1.0",
   "metadata-automation @ git+https://github.com/suenot/metadata-automation.git@994ecce4c904c9c1a7f5de9086ef2a9785c25efa",
 ]
 
 [project.scripts]
 tiktok-publish = "tiktok_automation.cli:main"
+tiktok-automation = "tiktok_automation.inbox:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tiktok_automation"]
