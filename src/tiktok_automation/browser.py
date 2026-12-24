@@ -234,11 +234,11 @@ class TikTokStudio:
         clipboardData that is not a DataTransfer, which marked every publish as
         automated.
 
-        `human.enter_text` types the caption and inserts the parts a keyboard
-        cannot produce, the way an emoji picker inserts them for a person. It
-        does not touch the system clipboard: a caption that pasted whatever
-        another process had just copied would hand that content to a draft
-        editor that saves what it holds.
+        `human.enter_text` pastes a caption a person would not retype from
+        memory and types a short one. The paste goes through the system
+        clipboard, which is read again right before the paste key: a caption
+        that pasted whatever another process had just copied would hand that
+        content to a draft editor that saves what it holds.
         """
         editor = await self.caption_editor()
         await human.click(self.page, editor)

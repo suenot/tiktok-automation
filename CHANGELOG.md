@@ -4,12 +4,16 @@ All notable changes to this project are documented here. The format follows Keep
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Fixed
 
 - Enter the caption through real input instead of dispatching a fabricated `paste` event into the editor. The old path built an `Event("paste")` carrying a plain object in place of a `DataTransfer`; a page sees such an event as `isTrusted: false`, so every publish marked itself as automated.
 
 ### Added
 
+- Direct messages. The new command `tiktok-automation` signs in, lists conversations, groups and message requests, reads and sends messages, and serves them to an inbox application over a local HTTP API with new-message events. It is built on [inbox-automation](https://github.com/suenot/inbox-automation), the core shared with linkedin-automation, x-automation, instagram-automation and pinterest-automation, so the API is the same. Reading leaves a conversation unread on TikTok; sending marks it as read. Not yet checked with real conversations or a real send; see Limits in the README.
+- `human.type_message`: types a chat message key by key and never presses Enter, which sends on TikTok with any modifier.
 - `human` module for input that leaves the trace a person leaves: an eased approach to a control, a pause before pressing, typing with a varying interval, and a real clipboard paste. Measured against the alternatives, `fill` delivers 49 characters with no keystrokes, `execCommand("insertText")` the same without even a `beforeinput`, and `type(delay=55)` leaves 0–3 ms between keystrokes against this module's 42–186 ms.
 - `human.enter_text` decides by the text, not by habit. Text a person would not retype from memory (long, multi-line or outside ASCII) is pasted through the system clipboard, because nobody composes a caption in an upload form and a real paste is the only way to produce the paste event a browser raises for a person. Short single-line ASCII, such as a title or a link, is typed. `allow_clipboard=False` forces typing for a caller that must not touch the clipboard. The clipboard is shared with the person at the machine and with every other agent on it, so it is re-read immediately before the paste key and the paste is abandoned if it is no longer ours; the previous text is restored only if the clipboard still holds ours. The text is read back from the control afterwards, and a control that did not receive it is cleared and typed into.
 - Test that fails the build if any module dispatches a browser event again.

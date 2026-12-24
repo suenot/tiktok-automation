@@ -1,6 +1,110 @@
 # tiktok-automation
 
-Reusable Python CLI for publishing one finished local video through TikTok Studio and Camoufox. Calling services own their queues and schedules. Version comes from `pyproject.toml`.
+Read and answer TikTok direct messages, and publish videos through TikTok Studio, from your own account: from the command line, or through a small local HTTP API.
+It drives TikTok's own web page in [Camoufox](https://github.com/daijro/camoufox), so it needs no API key.
+
+| Command | What it does |
+|---|---|
+| `tiktok-automation` | Direct messages: list conversations, read, send, and a local HTTP service with new-message events |
+| `tiktok-publish` | Publishing: one finished video per request, each request at most once |
+
+> **Know the risk.** TikTok's rules restrict automated access. TikTok may ask for a verification, limit the account or suspend it. Use this only for your own account and at a human pace. It is not a tool for mass outreach: an account sends at most 40 direct messages a day unless you change that.
+
+## Install
+
+Needs Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/getting-started/installation/). macOS or Linux.
+
+```sh
+git clone https://github.com/suenot/tiktok-automation
+cd tiktok-automation
+uv sync --locked
+uv run python -m camoufox fetch
+uv run tiktok-automation --version
+```
+
+On Linux install the platform packages Camoufox requires, too.
+
+Dependencies are pinned in `pyproject.toml` and `uv.lock`: Camoufox 0.5.7 with its paired browser 156.0.1-beta.34, Playwright 1.60.0, [inbox-automation](https://github.com/suenot/inbox-automation) 0.1.0 and [metadata-automation](https://github.com/suenot/metadata-automation) 0.2.0. `CAMOUFOX_EXECUTABLE_PATH` selects an already installed paired browser.
+
+The two commands keep separate browser profiles, so sign in once for each one you use.
+
+## Direct messages
+
+### Sign in
+
+```sh
+uv run tiktok-automation login --account main
+```
+
+A browser window opens. Sign in there; the window closes by itself. The password goes only to TikTok's page.
+
+### Command line
+
+Every command prints one line of JSON to stdout; diagnostics go to stderr.
+
+```sh
+tiktok-automation accounts
+tiktok-automation conversations --account main --limit 20
+tiktok-automation messages --account main --conversation 0:1:100:200 --limit 20 [--before MESSAGE_ID]
+tiktok-automation send --account main --conversation 0:1:100:200 --request-id hello-1 --text "Hello" [--dry-run]
+tiktok-automation status --account main --request-id hello-1
+tiktok-automation logout --account main
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 2 | Wrong input, or a sign-in is needed |
+| 3 | Failed before anything was sent |
+| 4 | The message left, but TikTok did not confirm it or refused it. Look at the conversation; the same request is never sent again |
+
+A `--request-id` names one message. Repeating the command returns the first result and does not send twice. `--dry-run` opens the conversation, types the message, checks it, clears the field and does not click Send.
+
+Reading leaves a conversation unread on TikTok. Sending does not, and neither does `--dry-run`: both open the conversation in a tab of their own, and TikTok's page marks an open conversation as read.
+
+### Local service
+
+```sh
+TIKTOK_AUTOMATION_TOKEN=<at least 24 characters> tiktok-automation serve --port 8801
+```
+
+The service keeps one headless browser open per account and listens on 127.0.0.1 only. Every request needs `Authorization: Bearer <token>`.
+
+| Request | Answer |
+|---|---|
+| `GET /health` | `{status, version, core}` |
+| `GET /accounts` | `{accounts: [{account, name, handle, status, error}]}`; status is `signing_in`, `starting`, `ready`, `signed_out` or `error` |
+| `POST /accounts` | Opens a sign-in window for a new account: `202 {account, status}` |
+| `POST /accounts/{account}/login` | Opens a sign-in window for an account that was signed out |
+| `DELETE /accounts/{account}` | Deletes the session from this computer |
+| `GET /accounts/{account}/conversations?limit=20` | `{conversations: [...]}`, latest first |
+| `GET /accounts/{account}/conversations/{id}/messages?limit=20&before=MESSAGE_ID` | `{messages: [...]}`, newest first |
+| `POST /accounts/{account}/conversations/{id}/messages` | Body `{text, request_id}`; answers `{status, message, error}` |
+| `GET /events?after=CURSOR&wait=25` | Waits for new messages: `{events: [{account, conversation, message}], cursor, reset}`. `reset: true` means events may have been missed, so read the conversations again |
+
+Errors are `{error: {code, message}}`. TikTok's page hears of a new message at once, and the service listens to what the page is told; without such news it asks for the list of conversations once a minute.
+
+[linkedin-automation](https://github.com/suenot/linkedin-automation), [x-automation](https://github.com/suenot/x-automation), [instagram-automation](https://github.com/suenot/instagram-automation) and [pinterest-automation](https://github.com/suenot/pinterest-automation) serve the same API for LinkedIn, X, Instagram and Pinterest.
+
+### Settings
+
+| Variable | Default | |
+|---|---|---|
+| `TIKTOK_AUTOMATION_STATE_DIR` | `~/.local/state/tiktok-automation` | Browser profiles and the send journal, readable only by you |
+| `TIKTOK_AUTOMATION_DAILY_SENDS` | `40` | Messages an account may send in 24 hours |
+| `TIKTOK_AUTOMATION_TOKEN` | | Secret for `serve` |
+
+The journal keeps a digest of each message, not its text.
+
+### Limits
+
+Checked on the live site with an empty inbox: opening with a saved session, asking for the conversations, groups and message requests, and asking for a history. Reading real conversations and sending were so far checked only in the real browser against an invented page built like TikTok's, and typing also in the editor component TikTok uses (Draft.js).
+
+Text messages of up to 6000 characters in existing conversations; most emoji count as two. A message takes about ten seconds, a long one up to a minute, because it is typed key by key. Only a conversation that TikTok's page shows in its list can be answered. Shared videos, pictures and stickers are listed by kind; they are not downloaded or sent. Accept a message request on TikTok before answering it.
+
+## Publishing
+
+`tiktok-publish` publishes one finished local video through TikTok Studio and Camoufox. Calling services own their queues and schedules.
 
 **Status: the second video was published and reconciled through the CLI.** On 2026-10-08 the Key West video passed `accept-ui` with the original 1080×1920 MP4, exact caption, Everyone, AI label and custom cover. The one Post click redirected directly to Posts without a personal success dialog. Its observed `/tiktok/web/project/post/v1/` response contained one new item ID. The saved request was reconciled after checking that exact [public video](https://www.tiktok.com/@caribbeanawesome/video/7694038272544230657), author, caption, persisted Everyone audience, absence of review, AI label, 41-second playback and visual content. The journal status is `published`; no second Post was clicked.
 
@@ -8,13 +112,11 @@ The earlier 2026-10-07 login, pre-submit acceptance and existing-post verificati
 
 The TikTok plan and shared publishing contract define the interface and acceptance gates.
 
-## Install and sign in once
+### Publishing account and state
 
-Requires Python 3.12 or 3.13, `uv`, the pinned public [`metadata-automation`](https://github.com/suenot/metadata-automation) package, and `ffprobe` from ffmpeg. On macOS install ffmpeg through Homebrew; on Debian/Ubuntu use the distribution's ffmpeg package. Linux `--headless` uses Camoufox's virtual display and requires `Xvfb`.
+Publishing also needs `ffprobe` from ffmpeg. On macOS install ffmpeg through Homebrew; on Debian/Ubuntu use the distribution's ffmpeg package. Linux `--headless` uses Camoufox's virtual display and requires `Xvfb`.
 
 ```sh
-uv sync --locked
-uv run python -m camoufox fetch
 export TIKTOK_PUBLISH_STATE_DIR="$PWD/.local/state"
 uv run tiktok-publish login --account caribbean
 uv run tiktok-publish accounts list
@@ -31,11 +133,11 @@ Firefox is only the cookie source. The importer reads a consistent in-memory SQL
 
 `login` opens a separate visible Camoufox profile. Finish the interactive login and 2FA there, then press Enter in the terminal. On macOS/Linux stdin readiness is awaited through the event loop: timeout or cancellation removes that reader and closes the session without waiting for a blocked input thread. The CLI binds the alias to the exact username read from authenticated TikTok navigation's Profile anchor, including the observed `nav-profile` control. A display name cannot establish a binding. Re-login cannot change that binding, and another alias cannot bind to the same username. Subsequent invocations reuse the same persistent profile and the same private fingerprint JSON; no repeated login or one-off browser script is needed unless TikTok expires the session.
 
-Dependencies are locked to Camoufox **0.5.7**, Playwright **1.60.0**, and `metadata-automation` **0.2.0** at commit `994ecce4c904c9c1a7f5de9086ef2a9785c25efa`. The Camoufox package pairs with browser **official 156.0.1-beta.34**. The CLI checks its `version.json` before launching and rejects a different build. [Camoufox installation](https://camoufox.com/python/installation/), [persistent context options](https://camoufox.com/python/usage/), and [Linux virtual display](https://camoufox.com/python/virtual-display/) describe upstream setup. `CAMOUFOX_EXECUTABLE_PATH` is supported upstream for an explicitly installed matching executable with the browser release's `version.json` in a parent directory; isolated verification uses this to avoid changing another project's global active browser. On macOS an isolated custom installation also needs `application.ini` beside the executable, linked from `../Resources/application.ini`, so upstream can read the Firefox version.
+The publisher checks the browser's `version.json` before launching and rejects a different build. [Camoufox installation](https://camoufox.com/python/installation/), [persistent context options](https://camoufox.com/python/usage/), and [Linux virtual display](https://camoufox.com/python/virtual-display/) describe upstream setup. `CAMOUFOX_EXECUTABLE_PATH` is supported upstream for an explicitly installed matching executable with the browser release's `version.json` in a parent directory; isolated verification uses this to avoid changing another project's global active browser. On macOS an isolated custom installation also needs `application.ini` beside the executable, linked from `../Resources/application.ini`, so upstream can read the Firefox version.
 
 The state directory defaults to `~/.local/share/tiktok-publish`. Set `TIKTOK_PUBLISH_STATE_DIR` to an absolute path for service calls, or pass `--state-dir PATH` after the subcommand. Keep the same directory for login, publishing, status and reconciliation regardless of the calling process's working directory.
 
-## Publish and call from another process
+### Publish and call from another process
 
 ```sh
 uv run tiktok-publish publish \
@@ -46,7 +148,7 @@ uv run tiktok-publish publish \
 uv run tiktok-publish status --account caribbean --request-id caribbean-2026-10-06-001
 ```
 
-`--privacy` is required: `everyone`, `friends`, or `only-you`. An unavailable or unreadable audience stops the command before Post. `--ai-generated` defaults to false; the script explicitly checks the toggle state and the enabled preview label. `--cover` accepts a local PNG/JPEG, uploads it through Edit cover → Upload cover image and waits for the accepted image and Save. An omitted cover uses Studio's video cover. The Draft editor receives caption text through its paste handler in Camoufox's documented main-world evaluation mode; the operating system clipboard is not used. The editor receives the exact UTF-8 file content, including whitespace and line breaks; its pre-submit check still requires exact text. Published TikTok captions can collapse spaces and line breaks. Confirmation permits only ASCII space/tab/newline runs to render as one space, preserving all words, hashtags, emoji and their order. No caption source means an empty description. `--caption-file` and `--metadata-file` are mutually exclusive.
+`--privacy` is required: `everyone`, `friends`, or `only-you`. An unavailable or unreadable audience stops the command before Post. `--ai-generated` defaults to false; the script explicitly checks the toggle state and the enabled preview label. `--cover` accepts a local PNG/JPEG, uploads it through Edit cover → Upload cover image and waits for the accepted image and Save. An omitted cover uses Studio's video cover. A caption a person would not retype from memory (long, multi-line or outside ASCII) is pasted through the system clipboard: the clipboard is read again right before the paste key, the paste is given up if somebody else has written to it, and its previous text is put back afterwards. A short single line is typed. The editor receives the exact UTF-8 file content, including whitespace and line breaks; the pre-submit check requires exact text. Published TikTok captions can collapse spaces and line breaks. Confirmation permits only ASCII space/tab/newline runs to render as one space, preserving all words, hashtags, emoji and their order. No caption source means an empty description. `--caption-file` and `--metadata-file` are mutually exclusive.
 
 ```sh
 uv run tiktok-publish publish \
@@ -96,7 +198,7 @@ Every command, including invalid arguments and `--help`, emits one JSON object o
 
 `status` returns 0 for any found journal record, including `uncertain`, and 2 for an invalid/missing account/request pair. Successful login and account listing return 0; their input/login errors return 2 and technical errors return 3.
 
-## Journal, confirmation and reconciliation
+### Journal, confirmation and reconciliation
 
 An account lock covers the entire browser session and journal update. A concurrent invocation fails immediately with `PROFILE_BUSY`; there is no internal queue. Before opening the browser, the CLI copies the readable regular video and optional cover into a request directory, validates the video with ffprobe, hashes the copies and uploads only those snapshots. Source changes cannot alter the bytes being uploaded. Actual formats, duration, dimensions and size limits are decided by the current Studio editor; local checks do not invent TikTok limits or transcode the file.
 
@@ -132,7 +234,7 @@ uv run tiktok-publish reconcile \
 
 State directories have mode 0700 and private files 0600. Profiles, fingerprints, SQLite (including WAL/sidecars), snapshots and screenshots belong in `.local/` and are excluded from Git. Captions, cookies, passwords, storage state and full DOM are not logged. Screenshots may contain private information. After a terminal request is resolved, delete only its copied media and `diagnostics/` if desired; retain the SQLite journal and account profile for idempotency. Remove the whole state directory only when intentionally abandoning all stored bindings and duplicate protection. Keep backups of the journal before maintenance.
 
-## Verification
+### Verification
 
 ```sh
 uv run pytest tests/test_contract.py

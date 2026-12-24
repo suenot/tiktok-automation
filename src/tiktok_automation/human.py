@@ -66,6 +66,7 @@ MOVE_STEP_MS = (6, 18)
 PRESS_MS = (55, 130)
 AIM_MS = (90, 260)
 SETTLE_MS = (250, 900)
+MESSAGE_LIMIT_MS = 45_000       # all the pauses of one typed message together
 PASTE_READ_MS = 400              # let the browser read the clipboard before restoring it
 
 # Longer than a person would retype from memory; captions live well above it.
@@ -335,3 +336,23 @@ async def enter_text(page, locator, text, rng=random, read_back=None, allow_clip
         return "typed-after-paste-was-not-received"
     await type_segments(page, text, rng)
     return "typed"
+
+
+async def type_message(page, text, rng=random):
+    """Type a message into the focused chat field, which sends on Enter with any modifier.
+
+    Enter is therefore never pressed: Control+M is the field's own key for a
+    new line on every system (the field is a Draft.js editor). Inserted text
+    is no way around it, because the editor drops the line breaks in it. The
+    clipboard stays out of it: it is global, and a message is private. A long
+    message keeps the rhythm and is typed faster.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    pauses = intervals(text, rng)
+    pace = min(1, MESSAGE_LIMIT_MS / max(1, sum(pauses)))
+    for character, pause in zip(text, pauses):
+        if character == "\n":
+            await page.keyboard.press("Control+m")
+        else:
+            await page.keyboard.type(character)
+        await page.wait_for_timeout(pause * pace)
