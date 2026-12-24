@@ -24,7 +24,7 @@ uv run tiktok-automation --version
 
 On Linux install the platform packages Camoufox requires, too.
 
-Dependencies are pinned in `pyproject.toml` and `uv.lock`: Camoufox 0.5.7 with its paired browser 156.0.1-beta.34, Playwright 1.60.0, [inbox-automation](https://github.com/suenot/inbox-automation) 0.1.0 and [metadata-automation](https://github.com/suenot/metadata-automation) 0.2.0. `CAMOUFOX_EXECUTABLE_PATH` selects an already installed paired browser.
+Dependencies are pinned in `pyproject.toml` and `uv.lock`: Camoufox 0.5.7 with its paired browser 156.0.1-beta.34, Playwright 1.60.0, [inbox-automation](https://github.com/suenot/inbox-automation) 0.3.0 and [metadata-automation](https://github.com/suenot/metadata-automation) 0.2.0. `CAMOUFOX_EXECUTABLE_PATH` selects an already installed paired browser.
 
 The two commands keep separate browser profiles, so sign in once for each one you use.
 
@@ -45,8 +45,8 @@ Every command prints one line of JSON to stdout; diagnostics go to stderr.
 ```sh
 uv run tiktok-automation accounts
 uv run tiktok-automation conversations --account main --limit 20
-uv run tiktok-automation messages --account main --conversation 0:1:100:200 --limit 20 [--before MESSAGE_ID]
-uv run tiktok-automation send --account main --conversation 0:1:100:200 --request-id hello-1 --text "Hello" [--dry-run]
+uv run tiktok-automation messages --account main --conversation 0:1:100:200 --limit 20
+uv run tiktok-automation send --account main --conversation 0:1:100:200 --request-id hello-1 --text "Hello"
 uv run tiktok-automation status --account main --request-id hello-1
 uv run tiktok-automation logout --account main
 ```
@@ -58,14 +58,17 @@ uv run tiktok-automation logout --account main
 | 3 | Failed before anything was sent |
 | 4 | The message left, but TikTok did not confirm it or refused it. Look at the conversation; the same request is never sent again |
 
-A `--request-id` names one message. Once the message has left, repeating the command returns the first result and does not send twice; a request that failed before that (exit code 3) is tried again. `--dry-run` opens the conversation, types the message, checks it, clears the field and does not click Send.
+`messages --before MESSAGE_ID` reads the messages before that one.
+
+A `--request-id` names one message. Once the message has left, repeating the command returns the first result and does not send twice; a request that failed before that (exit code 3) is tried again. `send --dry-run` opens the conversation, types the message, checks it, clears the field and does not click Send.
 
 Reading leaves a conversation unread on TikTok. Sending does not, and neither does `--dry-run`: both open the conversation in a tab of their own, and TikTok's page marks an open conversation as read.
 
 ### Local service
 
 ```sh
-TIKTOK_AUTOMATION_TOKEN=<at least 24 characters> uv run tiktok-automation serve --port 8801
+export TIKTOK_AUTOMATION_TOKEN="$(openssl rand -hex 24)"
+uv run tiktok-automation serve --port 8801
 ```
 
 The service keeps one headless browser open per account and listens on 127.0.0.1 only. Every request needs `Authorization: Bearer <token>`.
