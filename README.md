@@ -65,7 +65,7 @@ Reading leaves a conversation unread on TikTok. Sending does not, and neither do
 ### Local service
 
 ```sh
-TIKTOK_AUTOMATION_TOKEN=<at least 24 characters> tiktok-automation serve --port 8801
+TIKTOK_AUTOMATION_TOKEN=<at least 24 characters> uv run tiktok-automation serve --port 8801
 ```
 
 The service keeps one headless browser open per account and listens on 127.0.0.1 only. Every request needs `Authorization: Bearer <token>`.
@@ -237,9 +237,10 @@ State directories have mode 0700 and private files 0600. Profiles, fingerprints,
 ### Verification
 
 ```sh
-uv run pytest tests/test_contract.py
-uv run pytest tests/test_firefox_cookies.py
-uv run pytest tests/test_browser.py
+uv run pytest
+TIKTOK_AUTOMATION_BROWSER_TESTS=1 uv run pytest tests/test_inbox_browser.py
 ```
+
+The second command reads and sends direct messages in the real browser, against an invented page.
 
 The controlled browser tests use a new disposable Camoufox profile and local HTML; they make no real TikTok post. These checks cover one-line JSON, strict metadata, byte snapshots, interprocess locks, alias binding, request conflicts including AI/cover settings, failed retry, cached results without media, uncertainty, crash recovery, cancellable login input and no second Post. Controlled DOM checks cover caption preservation, audience reads, AI toggle, causal success-link and publish-response confirmation, a competing identical-caption post, exact row audience scope, delayed upload readiness, and delayed loading of the exact known post ID. The live publication and same-request reconciliation described above passed on macOS. The Linux runtime remains a separate gate.
