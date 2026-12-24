@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows Keep
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+### Fixed
+
+- Ctrl+C during `tiktok-automation send`: once the message may have left, the exit code is 4. Before, it was 3, which means that nothing was sent.
+- The README says when a repeated `--request-id` is tried again, and its commands work as written after `uv sync`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Fixed
