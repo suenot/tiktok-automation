@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows Keep
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- Posts in `tiktok-automation`: a photo, a carousel of 2 to 35 photos or a video, with a description, an audience (everyone, friends, only you) and TikTok's AI label, from the command line (`publish`, also with `--dry-run`) and through the local service (`GET /publishing`, `POST` and `GET /accounts/{account}/posts`). One click for each request ID; a request whose outcome is unknown is never sent again. At most 5 posts a day unless `TIKTOK_AUTOMATION_DAILY_POSTS` says otherwise.
+
+### Fixed
+
+- Hashtags of `tiktok-publish` were published as plain text, not as links. Each one is now chosen from TikTok Studio's list, and a hashtag that Studio does not offer stops the command before Post.
+- `tiktok-publish --privacy friends` stopped with `PRIVACY_UNAVAILABLE`, because TikTok Studio now explains that choice in a second line.
+- A message or caption line that begins with a character outside ASCII (Cyrillic, an emoji) keeps its order. The editor leaves the caret in front of such a character, so the rest of the line came before it.
+- `tiktok-publish` answers the question "Continue to post?", which TikTok Studio can ask while it still checks the video. So far this is known from Studio's code only.
+
+### Changed
+
+- `tiktok-publish` types captions and does not touch the clipboard any more.
+- The shared core is inbox-automation 0.4.0.
+
 ## [0.3.2] - 2026-12-25
 
 ### Fixed

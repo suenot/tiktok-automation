@@ -1,14 +1,14 @@
 # tiktok-automation
 
-Read and answer TikTok direct messages, and publish videos through TikTok Studio, from your own account: from the command line, or through a small local HTTP API.
+Read and answer TikTok direct messages, and publish photos, carousels and videos, from your own account: from the command line, or through a small local HTTP API.
 It drives TikTok's own web page in [Camoufox](https://github.com/daijro/camoufox), so it needs no API key.
 
 | Command | What it does |
 |---|---|
-| `tiktok-automation` | Direct messages: list conversations, read, send, and a local HTTP service with new-message events |
-| `tiktok-publish` | Publishing: one finished video per request, each request at most once |
+| `tiktok-automation` | Direct messages: list conversations, read, send. Posts: a photo, a carousel or a video. Both also through a local HTTP service with new-message events |
+| `tiktok-publish` | Publishing for a campaign: captions from a metadata file, a video cover, and a check of the published post |
 
-> **Know the risk.** TikTok's rules restrict automated access. TikTok may ask for a verification, limit the account or suspend it. Use this only for your own account and at a human pace. It is not a tool for mass outreach: an account sends at most 40 direct messages a day unless you change that.
+> **Know the risk.** TikTok's rules restrict automated access. TikTok may ask for a verification, limit the account or suspend it. Use this only for your own account and at a human pace. It is not a tool for mass outreach: `tiktok-automation` sends at most 40 direct messages and publishes at most 5 posts a day for an account unless you change that. `tiktok-publish` has no daily limit.
 
 ## Install
 
@@ -24,7 +24,7 @@ uv run tiktok-automation --version
 
 On Linux install the platform packages Camoufox requires, too.
 
-Dependencies are pinned in `pyproject.toml` and `uv.lock`: Camoufox 0.5.7 with its paired browser 156.0.1-beta.34, Playwright 1.60.0, [inbox-automation](https://github.com/suenot/inbox-automation) 0.3.4 and [metadata-automation](https://github.com/suenot/metadata-automation) 0.2.0. `CAMOUFOX_EXECUTABLE_PATH` selects an already installed paired browser.
+Dependencies are pinned in `pyproject.toml` and `uv.lock`: Camoufox 0.5.7 with its paired browser 156.0.1-beta.34, Playwright 1.60.0, [inbox-automation](https://github.com/suenot/inbox-automation) 0.4.0 and [metadata-automation](https://github.com/suenot/metadata-automation) 0.2.0. `CAMOUFOX_EXECUTABLE_PATH` selects an already installed paired browser.
 
 The two commands keep separate browser profiles, so sign in once for each one you use.
 
@@ -64,6 +64,19 @@ A `--request-id` names one message. Once the message has left, repeating the com
 
 Reading leaves a conversation unread on TikTok. Sending does not, and neither does `--dry-run`: both open the conversation in a tab of their own, and TikTok's page marks an open conversation as read.
 
+### Posts
+
+```sh
+uv run tiktok-automation publish --account main --request-id post-1 --text "Good morning #sea" --media photo.jpg --dry-run
+uv run tiktok-automation publish --account main --request-id post-1 --text "Good morning #sea" --media photo.jpg
+```
+
+A post holds one photo, a carousel of 2 to 35 photos (JPEG, PNG or WebP, up to 20 MB each) or one video (MP4, MOV or WebM, up to 1 GB), and a description of up to 4000 characters. `--audience` is `public` (the default), `friends` or `private`. `--ai-generated` turns on TikTok's AI label. Photo posts go out without a title.
+
+Every hashtag is chosen from the list TikTok Studio offers for it, because only a chosen one becomes a link. When Studio does not offer a hashtag, nothing is posted. A mention such as `@name` stays plain text.
+
+The same rules apply as for messages: one click for each `--request-id`, and a request whose outcome is unknown (exit code 4) is never sent again. When TikTok answers the click with a clear no, nothing was published and the request may be tried again. `--dry-run` uploads the files to TikTok Studio, fills in the form, checks it, discards it and does not click Post. If Studio does not let go of the draft, it offers it again at the next upload; it is not published.
+
 ### Local service
 
 ```sh
@@ -83,6 +96,10 @@ The service keeps one headless browser open per account and listens on 127.0.0.1
 | `GET /accounts/{account}/conversations?limit=20` | `{conversations: [...]}`, latest first |
 | `GET /accounts/{account}/conversations/{id}/messages?limit=20&before=MESSAGE_ID` | `{messages: [...]}`, newest first |
 | `POST /accounts/{account}/conversations/{id}/messages` | Body `{text, request_id}`; answers `{status, message, error}` |
+| `GET /publishing` | What a post may hold: `{publishing: {kinds, max_text, audiences, ai_label, daily_posts}}` |
+| `POST /accounts/{account}/posts` | Multipart body: first the part `post` with JSON `{request_id, text, audience, ai_generated}`, then every file as a part `media`. `202` with the post while it is being published |
+| `GET /accounts/{account}/posts?limit=20` | `{posts: [...]}`, latest first |
+| `GET /accounts/{account}/posts/{request_id}` | `{request_id, status, kind, text, audience, url, error, updated_at}` |
 | `GET /events?after=CURSOR&wait=25` | Waits for new messages: `{events: [{account, conversation, message}], cursor, reset}`. `reset: true` means events may have been missed, so read the conversations again |
 
 Errors are `{error: {code, message}}`. TikTok's page hears of a new message at once, and the service listens to what the page is told; without such news it asks for the list of conversations once a minute.
@@ -95,13 +112,18 @@ Errors are `{error: {code, message}}`. TikTok's page hears of a new message at o
 |---|---|---|
 | `TIKTOK_AUTOMATION_STATE_DIR` | `~/.local/state/tiktok-automation` | Browser profiles and the send journal, readable only by you |
 | `TIKTOK_AUTOMATION_DAILY_SENDS` | `40` | Messages an account may send in 24 hours |
+| `TIKTOK_AUTOMATION_DAILY_POSTS` | `5` | Posts an account may publish in 24 hours |
 | `TIKTOK_AUTOMATION_TOKEN` | | Secret for `serve` |
 
-The journal keeps a digest of each message, not its text.
+The journal keeps a digest of each message, not its text. Of a post it keeps the first 280 characters of the text and answers with them as `text`; the uploaded files are removed after the publish.
 
 ### Limits
 
 Checked on the live site with an empty inbox: opening with a saved session, asking for the conversations, groups and message requests, and asking for a history. Reading real conversations and sending were so far checked only in the real browser against an invented page built like TikTok's, and typing also in the editor component TikTok uses (Draft.js).
+
+Posts were checked in the live TikTok Studio up to the Post button, without the click: a photo, a carousel and videos, with all three audiences, the AI label, and descriptions with hashtags, emoji and several lines. The click and TikTok's answers were checked against an invented page only; the address of a photo post is taken from its id and was not seen live.
+
+These parts still need people with real accounts: [testers wanted](https://github.com/suenot/tiktok-automation/issues/8).
 
 Text messages of up to 6000 characters in existing conversations; most emoji count as two. A message takes about ten seconds, a long one up to a minute, because it is typed key by key. Only a conversation that TikTok's page shows in its list can be answered. Shared videos, pictures and stickers are listed by kind; they are not downloaded or sent. Accept a message request on TikTok before answering it.
 
@@ -151,7 +173,7 @@ uv run tiktok-publish publish \
 uv run tiktok-publish status --account caribbean --request-id caribbean-2026-10-06-001
 ```
 
-`--privacy` is required: `everyone`, `friends`, or `only-you`. An unavailable or unreadable audience stops the command before Post. `--ai-generated` defaults to false; the script explicitly checks the toggle state and the enabled preview label. `--cover` accepts a local PNG/JPEG, uploads it through Edit cover → Upload cover image and waits for the accepted image and Save. An omitted cover uses Studio's video cover. A caption a person would not retype from memory (long, multi-line or outside ASCII) is pasted through the system clipboard: the clipboard is read again right before the paste key, the paste is given up if somebody else has written to it, and its previous text is put back afterwards. A short single line is typed. The editor receives the exact UTF-8 file content, including whitespace and line breaks; the pre-submit check requires exact text. Published TikTok captions can collapse spaces and line breaks. Confirmation permits only ASCII space/tab/newline runs to render as one space, preserving all words, hashtags, emoji and their order. No caption source means an empty description. `--caption-file` and `--metadata-file` are mutually exclusive.
+`--privacy` is required: `everyone`, `friends`, or `only-you`. An unavailable or unreadable audience stops the command before Post. `--ai-generated` defaults to false; the script explicitly checks the toggle state and the enabled preview label. `--cover` accepts a local PNG/JPEG, uploads it through Edit cover → Upload cover image and waits for the accepted image and Save. An omitted cover uses Studio's video cover. The caption is typed into the editor, and every hashtag is chosen from Studio's list, so it becomes a link in the post; a hashtag Studio does not offer stops the command before Post. The clipboard is not used. The editor receives the exact UTF-8 file content, including whitespace and line breaks; the pre-submit check requires exact text. Published TikTok captions can collapse spaces and line breaks. Confirmation permits only ASCII space/tab/newline runs to render as one space, preserving all words, hashtags, emoji and their order. No caption source means an empty description. `--caption-file` and `--metadata-file` are mutually exclusive.
 
 ```sh
 uv run tiktok-publish publish \
@@ -241,7 +263,7 @@ State directories have mode 0700 and private files 0600. Profiles, fingerprints,
 
 ```sh
 uv run pytest
-TIKTOK_AUTOMATION_BROWSER_TESTS=1 uv run pytest tests/test_inbox_browser.py
+TIKTOK_AUTOMATION_BROWSER_TESTS=1 uv run pytest tests/test_inbox_browser.py tests/test_posting_browser.py
 ```
 
 The second command reads and sends direct messages in the real browser, against an invented page.
