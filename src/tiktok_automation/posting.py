@@ -125,6 +125,8 @@ async def _posted(studio, handle, post, asked, answers) -> str | None:
                 if len(asked) == 1:
                     break
         if problem := blocked(page.url):
+            if asked:
+                break  # the post may exist, which matters more than the ended session
             raise problem
         await asyncio.sleep(0.25)
     await page.close()  # from here on the page cannot ask any more

@@ -18,9 +18,8 @@ the browser and carries isTrusted: true.
 Typing is not always the human answer either. Typing "a<palm emoji>b"
 produced three input events but only two keydowns: a character outside ASCII
 arrives without a keystroke. That is not a flaw to hide — it is exactly what
-an emoji picker produces for a real person. So `enter_caption` types the ASCII
-runs and inserts the rest, which is the trace a person at this keyboard
-leaves.
+an emoji picker produces for a real person. So a line of plain ASCII is typed
+key by key, and a line with anything else in it is inserted.
 
 The clipboard stays out of it. It belongs to whoever else is using the
 machine, and a caption pasted in one piece keeps its hashtags as plain text:
@@ -199,29 +198,6 @@ async def type_text(page, text, rng=random, pace=1):
 async def settle(page, rng=random):
     """Pause the way a person does between finishing one control and the next."""
     await page.wait_for_timeout(rng.randint(*SETTLE_MS))
-
-
-def segments(text):
-    """Split text into runs a hand can produce and runs it cannot.
-
-    A keyboard cannot type an emoji: typing one produced an input event with
-    no keystroke behind it. A person inserts it from the emoji picker, and the
-    picker produces exactly that — text arriving without a keystroke. So the
-    ASCII runs are typed and the rest is inserted, which is what a person at
-    this keyboard would leave behind.
-    """
-    runs, current, kind = [], "", None
-    for character in text:
-        typable = character.isascii()
-        if kind is None or typable == kind:
-            current += character
-        else:
-            runs.append((kind, current))
-            current = character
-        kind = typable
-    if current:
-        runs.append((kind, current))
-    return runs
 
 
 def _in_word(character):

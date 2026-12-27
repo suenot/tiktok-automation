@@ -81,13 +81,6 @@ def test_a_line_splits_into_hashtags_and_the_rest():
     assert human.hashtags("one #a\n#b\n\nnone") == ["#a", "#b"]
 
 
-def test_text_splits_into_what_a_keyboard_can_produce_and_what_it_cannot():
-    runs = human.segments("Which word? \U0001F334 Six words.")
-    assert "".join(run for _, run in runs) == "Which word? \U0001F334 Six words."
-    assert [typable for typable, _ in runs] == [True, False, True]
-    assert human.segments("plain ascii only") == [(True, "plain ascii only")]
-
-
 def test_no_fabricated_browser_events_in_the_publisher():
     """A page can tell a dispatched event from a real one; never send one.
 

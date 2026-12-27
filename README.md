@@ -75,7 +75,7 @@ A post holds one photo, a carousel of 2 to 35 photos (JPEG, PNG or WebP, up to 2
 
 Every hashtag is chosen from the list TikTok Studio offers for it, because only a chosen one becomes a link. When Studio does not offer a hashtag, nothing is posted. A mention such as `@name` stays plain text.
 
-The same rules apply as for messages: one click for each `--request-id`, and a request whose outcome is unknown (exit code 4) is never sent again. When TikTok answers the click with a clear no, nothing was published and the request may be tried again. `--dry-run` uploads the files to TikTok Studio, fills in the form, checks it, discards it and does not click Post.
+The same rules apply as for messages: one click for each `--request-id`, and a request whose outcome is unknown (exit code 4) is never sent again. When TikTok answers the click with a clear no, nothing was published and the request may be tried again. `--dry-run` uploads the files to TikTok Studio, fills in the form, checks it, discards it and does not click Post. If Studio does not let go of the draft, it offers it again at the next upload; it is not published.
 
 ### Local service
 

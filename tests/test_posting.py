@@ -1,4 +1,6 @@
+import asyncio
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,3 +53,19 @@ def test_only_ids_of_posts_are_taken_from_an_answer():
     assert item_ids({"single_post_resp_list": [{"item_id": "7000000000000000001", "user_id": "7000000000000000009"}]}) == ["7000000000000000001"]
     assert item_ids({"item_id": "0", "data": [{"video_id": 7000000000000000002}]}) == ["7000000000000000002"]
     assert item_ids(None) == []
+
+
+def test_a_sign_out_after_the_request_does_not_hide_that_the_post_may_exist(tmp_path):
+    async def nothing():
+        return False
+
+    page = SimpleNamespace(url="https://www.tiktok.com/login", close=nothing)
+    studio = SimpleNamespace(page=page, continue_to_post=nothing)
+
+    def outcome(asked):
+        with pytest.raises(InboxError) as caught:
+            asyncio.run(posting._posted(studio, "someone", post(tmp_path, "one.png"), asked, []))
+        return caught.value.code, caught.value.exit_code
+
+    assert outcome(["request"]) == ("POST_UNCONFIRMED", 4)
+    assert outcome([])[0] == "SIGNED_OUT"
