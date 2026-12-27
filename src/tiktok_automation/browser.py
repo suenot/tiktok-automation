@@ -16,6 +16,7 @@ from .errors import PublishError
 from .state import private_dir
 
 UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload?from=webapp&lang=en&tab=video"
+CREATE_PATH = "/tiktok/web/project/post/v1/"
 CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content?lang=en"
 PRIVACY = {"everyone": "Everyone", "friends": "Friends", "only-you": "Only me"}
 PRIVACY_RE = re.compile(r"^(Everyone|Friends|Only me|Only you)$")
@@ -120,6 +121,29 @@ async def verify_account(context, expected):
         raise PublishError("ACCOUNT_MISMATCH", "Current TikTok account differs from the bound profile; run visible login.")
 
 
+def creates(request) -> bool:
+    """Whether this request asks TikTok for the new post."""
+    return request.method == "POST" and urlsplit(request.url).path == CREATE_PATH
+
+
+def item_ids(payload) -> list[str]:
+    ids = set()
+    def collect(value, depth=0):
+        if depth > 5 or len(ids) >= 10:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key.lower() in {"item_id", "video_id", "aweme_id"} and re.fullmatch(r"\d{12,25}", str(item)):
+                    ids.add(str(item))
+                elif isinstance(item, (dict, list)):
+                    collect(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value[:20]:
+                collect(item, depth + 1)
+    collect(payload)
+    return sorted(ids)
+
+
 class TikTokStudio:
     def __init__(self, context, diagnostics: Path):
         self.context = context
@@ -143,24 +167,10 @@ class TikTokStudio:
             payload = await response.json()
         except Exception:
             payload = None
-        ids = set()
-        def collect(value, depth=0):
-            if depth > 5 or len(ids) >= 10:
-                return
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if key.lower() in {"item_id", "video_id", "aweme_id"} and re.fullmatch(r"\d{12,25}", str(item)):
-                        ids.add(str(item))
-                    elif isinstance(item, (dict, list)):
-                        collect(item, depth + 1)
-            elif isinstance(value, list):
-                for item in value[:20]:
-                    collect(item, depth + 1)
-        collect(payload)
         self.post_responses.append({"path": url.path, "status": response.status,
                                     "keys": sorted(payload)[:20] if isinstance(payload, dict) else [],
                                     "status_code": payload.get("status_code") if isinstance(payload, dict) and isinstance(payload.get("status_code"), int) else None,
-                                    "item_ids": sorted(ids)})
+                                    "item_ids": item_ids(payload)})
 
     async def save_post_responses(self):
         if self.response_tasks:
@@ -227,29 +237,24 @@ class TikTokStudio:
         return await editor.input_value() if tag in {"textarea", "input"} else await editor.inner_text()
 
     async def fill_caption(self, caption):
-        """Enter the caption the way a person enters one.
+        """Enter the caption the way a person enters one: typed, with every hashtag chosen from Studio's list.
 
-        This used to dispatch a hand-built paste event into the editor. It
-        worked, but a page sees such an event as isTrusted: false carrying a
-        clipboardData that is not a DataTransfer, which marked every publish as
-        automated.
-
-        `human.enter_text` pastes a caption a person would not retype from
-        memory and types a short one. The paste goes through the system
-        clipboard, which is read again right before the paste key: a caption
-        that pasted whatever another process had just copied would hand that
-        content to a draft editor that saves what it holds.
+        Studio puts the name of the video file into the description, so the
+        field is cleared first. The caller verifies the text and the hashtags
+        before anything is posted.
         """
         editor = await self.caption_editor()
         await human.click(self.page, editor)
-        await editor.press("ControlOrMeta+A")
-        await editor.press("Backspace")
-        await self.page.wait_for_timeout(150)
-        await human.enter_text(self.page, editor, caption, read_back=self.caption_text)
-        # A hashtag opens a suggestion list; Escape closes it without changing
-        # the text. The caller verifies the caption before anything is posted.
-        await self.page.keyboard.press("Escape")
-        await self.page.wait_for_timeout(250)
+        if (await editor.inner_text()).strip():  # clearing an empty description leaves the editor without a caret
+            await editor.press("ControlOrMeta+A")
+            await editor.press("Backspace")
+            await self.page.wait_for_timeout(150)
+        await human.enter_caption(self.page, caption)
+
+    async def chosen_hashtags(self):
+        """The hashtags of the description that will be links in the post."""
+        marked = await (await self.caption_editor()).locator(".mention").all_text_contents()
+        return [text.strip() for text in marked if text.startswith("#")]
 
     async def privacy_control(self, page=None):
         page = page or self.page
@@ -272,9 +277,11 @@ class TikTokStudio:
         wanted = PRIVACY[privacy]
         labels = {wanted, "Only you"} if privacy == "only-you" else {wanted}
         option_name = re.compile(r"^Only (me|you)$") if privacy == "only-you" else wanted
+        starts = re.compile(r"^\s*(?:Only me|Only you)" if privacy == "only-you" else rf"^\s*{wanted}")
         if await self.privacy_label(control) not in labels:
             await control.click()
-            option = page.get_by_role("option", name=option_name, exact=True)
+            # An option can carry an explanation too: "Friends", "Followers you follow back".
+            option = page.get_by_role("option").filter(has_text=starts)
             if await option.count() == 0:
                 option = page.get_by_text(option_name, exact=True)
             if await option.count() == 0:
@@ -307,6 +314,22 @@ class TikTokStudio:
         await upload.set_input_files(str(video))
         await self.edit_cover_control().first.wait_for(state="visible", timeout=120000)
         await self.dismiss_editor_onboarding()
+        await self.fill_form(caption, privacy, ai_generated)
+        if cover:
+            await (await one(self.edit_cover_control(), "Edit cover")).click()
+            dialog = await one(self.page.get_by_role("dialog"), "cover dialog")
+            chooser = dialog.get_by_role("button", name="Upload cover image", exact=True)
+            async with self.page.expect_file_chooser() as pending:
+                await chooser.click()
+            await (await pending.value).set_files(str(cover))
+            await dialog.get_by_role("button", name="Uploaded cover image", exact=True).wait_for(timeout=30000)
+            await dialog.get_by_role("button", name="Save", exact=True).click()
+            await dialog.wait_for(state="hidden")
+            self.cover_ready = True
+        await self.page.get_by_role("button", name="Post", exact=True).wait_for(state="visible", timeout=120000)
+
+    async def fill_form(self, caption, privacy, ai_generated):
+        """The part of the form that videos and photos share."""
         await self.fill_caption(caption)
         await self.select_privacy(await self.privacy_control(), privacy)
         more = self.page.get_by_text("Show more", exact=True).filter(visible=True)
@@ -323,23 +346,26 @@ class TikTokStudio:
                         raise PublishError("AI_LABEL_MISMATCH", "AI-generated content did not turn on.") from None
                 else:
                     await confirm.click()
-        if cover:
-            await (await one(self.edit_cover_control(), "Edit cover")).click()
-            dialog = await one(self.page.get_by_role("dialog"), "cover dialog")
-            chooser = dialog.get_by_role("button", name="Upload cover image", exact=True)
-            async with self.page.expect_file_chooser() as pending:
-                await chooser.click()
-            await (await pending.value).set_files(str(cover))
-            await dialog.get_by_role("button", name="Uploaded cover image", exact=True).wait_for(timeout=30000)
-            await dialog.get_by_role("button", name="Save", exact=True).click()
-            await dialog.wait_for(state="hidden")
-            self.cover_ready = True
-        await self.page.get_by_role("button", name="Post", exact=True).wait_for(state="visible", timeout=120000)
 
     async def verify(self, handle, caption, privacy, ai_generated, cover):
         await verify_account(self.context, handle)
+        await self.verify_form(caption, privacy, ai_generated)
+        if cover and not self.cover_ready:
+            raise PublishError("COVER_UNVERIFIED", "Requested cover was not accepted and saved.")
+        if cover:
+            # Reopen the saved cover to verify persisted UI state before Post.
+            await (await one(self.edit_cover_control(), "Edit cover")).click()
+            dialog = await one(self.page.get_by_role("dialog"), "saved cover dialog")
+            await dialog.get_by_role("button", name="Uploaded cover image", exact=True).wait_for(state="visible", timeout=10000)
+            await dialog.get_by_role("button", name="Save", exact=True).click()
+            await dialog.wait_for(state="hidden")
+        await self.ready_to_post()
+
+    async def verify_form(self, caption, privacy, ai_generated):
         if await self.caption_text() != caption:
             raise PublishError("CAPTION_MISMATCH", "Description did not preserve the exact requested caption.")
+        if await self.chosen_hashtags() != human.hashtags(caption):
+            raise PublishError("HASHTAG_NOT_ACCEPTED", "Studio did not keep every hashtag of the caption, so it would stay plain text.", 3)
         actual = await self.privacy_label(await self.privacy_control())
         if actual != PRIVACY[privacy] and not (privacy == "only-you" and actual == "Only you"):
             raise PublishError("PRIVACY_MISMATCH", "Selected audience differs from the request.")
@@ -352,24 +378,19 @@ class TikTokStudio:
         now = await one(self.page.get_by_role("radio", name="Now", exact=True), "immediate publication")
         if not await now.is_checked():
             raise PublishError("SCHEDULE_UNSUPPORTED", "Studio is not set to publish Now.")
-        if cover and not self.cover_ready:
-            raise PublishError("COVER_UNVERIFIED", "Requested cover was not accepted and saved.")
-        if cover:
-            # Reopen the saved cover to verify persisted UI state before Post.
-            await (await one(self.edit_cover_control(), "Edit cover")).click()
-            dialog = await one(self.page.get_by_role("dialog"), "saved cover dialog")
-            await dialog.get_by_role("button", name="Uploaded cover image", exact=True).wait_for(state="visible", timeout=10000)
-            await dialog.get_by_role("button", name="Save", exact=True).click()
-            await dialog.wait_for(state="hidden")
+
+    async def ready_to_post(self, seconds=300):
+        """The Post button, which Studio enables when the upload is done."""
         post_control = self.page.get_by_role("button", name="Post", exact=True)
         await post_control.first.wait_for(state="visible", timeout=30000)
         post = await one(post_control, "Post button")
         try:
-            async with asyncio.timeout(300):
+            async with asyncio.timeout(seconds):
                 while not await post.is_enabled():
                     await asyncio.sleep(2)
         except TimeoutError:
             raise PublishError("UPLOAD_NOT_READY", "Video processing or a required setting prevents Post.", 3) from None
+        return post
 
     async def submit(self):
         # Exactly one click; no exception handler can re-enter this method.
@@ -378,6 +399,21 @@ class TikTokStudio:
         self.submission_started = True
         self.page.on("response", lambda response: self.response_tasks.append(asyncio.create_task(self.observe_post_response(response))))
         await self.page.get_by_role("button", name="Post", exact=True).click(timeout=30000)
+        for _ in range(20):
+            if await self.continue_to_post() or await self.success_dialogs().count():
+                break
+            await asyncio.sleep(0.25)
+
+    async def continue_to_post(self) -> bool:
+        """Answer the question Studio asks instead of posting while its own checks of the file still run.
+
+        Nothing has been sent when it is shown, so this is not a second Post.
+        """
+        now = self.page.get_by_role("button", name="Post now", exact=True).filter(visible=True)
+        if await now.count() != 1 or not await self.page.get_by_text("Continue to post?", exact=True).filter(visible=True).count():
+            return False
+        await now.click(timeout=30000)
+        return True
 
     def success_dialogs(self):
         return self.page.get_by_role("dialog").filter(has=self.page.get_by_text(SUCCESS_MESSAGE)).filter(visible=True)
@@ -395,7 +431,7 @@ class TikTokStudio:
         except Exception:
             await self.save_post_responses()
             posted = [record for record in self.post_responses
-                      if record["path"] == "/tiktok/web/project/post/v1/" and record["status"] == 200
+                      if record["path"] == CREATE_PATH and record["status"] == 200
                       and record["status_code"] == 0 and "single_post_resp_list" in record["keys"]
                       and len(record["item_ids"]) == 1]
             if len(posted) == 1:

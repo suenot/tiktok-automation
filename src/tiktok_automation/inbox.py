@@ -20,9 +20,9 @@ from inbox_automation.cli import main as run
 from inbox_automation.client import PAGE, message_time
 from playwright.async_api import Error as PageError
 
-from . import human, inbox_parse as parse, wire
+from . import human, inbox_parse as parse, posting, wire
+from .session import HOME, blocked, why
 
-HOME = "https://www.tiktok.com/"
 INBOX = HOME + "messages?lang=en"
 PROFILES = HOME + "tiktok/v1/im/user/profile/?"
 WEB_APP = 1988                     # how TikTok's web page names itself
@@ -31,8 +31,6 @@ HOST = re.compile(r"([a-z0-9-]+\.)*tiktok[vw]?\.(com|us|eu)")
 LIST_PATH = re.compile(r"/v\d+/message/get_by_user_init/?")
 HISTORY_PATH = "/v1/message/get_by_conversation"
 SEND_PATH = re.compile(r"/v\d+/message/send/?")
-SIGNED_OUT = re.compile(r"^/(login|signup|logout)(/|$)")
-CAPTCHA = '[id^="captcha"], [class*="captcha"]'
 CONVERSATION_ID = re.compile(r"[0-9A-Za-z:_-]{5,120}")
 
 EXPIRED, MISSING, TOO_FAST = {1, 100, 200005}, {3, 15, 100017}, 18  # TikTok's own error numbers
@@ -87,12 +85,6 @@ WRITTEN = "field => [...field.querySelectorAll('[data-block]')].map(line => line
 SEND = '[data-e2e="dm-new-send-btn"]'
 
 
-def blocked(url: str) -> InboxError | None:
-    if SIGNED_OUT.search(urlparse(url).path or "/"):
-        return InboxError("SIGNED_OUT", "TikTok ended this session; run login again.")
-    return None
-
-
 def conversation_id(value: str) -> str:
     if not isinstance(value, str) or not CONVERSATION_ID.fullmatch(value):
         raise InboxError("INVALID_CONVERSATION", "Take the conversation id from the conversations list.")
@@ -125,17 +117,6 @@ def answered(status: int, data: bytes, command: int) -> dict:
     if not answer or answer["command"] != command:
         raise InboxError("PAGE_CHANGED", "TikTok changed its message answers; update tiktok-automation.", 3)
     return answer["body"][{wire.LIST: "list", wire.HISTORY: "history"}[command]]
-
-
-async def why(page, otherwise: InboxError) -> InboxError:
-    """What stopped the page, when it says so."""
-    if blocked(page.url):
-        return blocked(page.url)
-    shown = page.locator(CAPTCHA)
-    for place in range(await shown.count()):
-        if await shown.nth(place).is_visible():
-            return InboxError("CHALLENGE", "TikTok asks for a verification; run login again and pass it in the window.")
-    return otherwise
 
 
 class TikTok(Client):
@@ -444,6 +425,9 @@ class TikTok(Client):
         raise InboxError("SUBMISSION_UNCERTAIN", "TikTok accepted the message, but does not show it in the conversation yet; look there before another request."
                          if heard.done() else "TikTok did not confirm the send; look at the conversation before another request.", 4)
 
+    async def publish(self, post, before_send):
+        return await posting.publish(self.context, self.me, self.handle, post, before_send, self.timeout)
+
     @staticmethod
     async def _uncovered(control, description):
         try:
@@ -464,5 +448,6 @@ async def signed_in(context) -> bool:
     return any(c["name"] == "sessionid" and c["value"] for c in await context.cookies(HOME))
 
 
-NETWORK = Network(id="tiktok", title="TikTok", login_url=HOME + "login?lang=en", signed_in=signed_in, client=TikTok, port=8801, max_text=MAX_TEXT)
+NETWORK = Network(id="tiktok", title="TikTok", login_url=HOME + "login?lang=en", signed_in=signed_in, client=TikTok, port=8801, max_text=MAX_TEXT,
+                  publishing=posting.PUBLISHING)
 main = partial(run, NETWORK)

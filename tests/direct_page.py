@@ -6,7 +6,8 @@ import json
 from urllib.parse import parse_qs, urlparse
 
 from tiktok_automation import wire
-from tiktok_automation.inbox import CAPTCHA, FETCH, INBOX, VIEWER
+from tiktok_automation.inbox import FETCH, INBOX, VIEWER
+from tiktok_automation.session import CAPTCHA
 from tiktok_automation.wire import field
 
 ME, ANN, BOB = "100", "200", "300"

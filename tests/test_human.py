@@ -1,10 +1,5 @@
-import os
 import random
-import shutil
 import statistics
-import sys
-
-import pytest
 
 from tiktok_automation import human
 
@@ -78,13 +73,12 @@ def test_a_hashtag_is_never_mistyped():
                 typed += key
 
 
-def test_a_person_types_what_they_know_and_pastes_what_they_composed():
-    assert human.would_type("Word origins, island stories & Caribbean culture.")
-    # A caption is composed elsewhere; typing one flawlessly is not human.
-    assert not human.would_type("x" * (human.TYPED_LIMIT + 1))
-    assert not human.would_type("first line\nsecond line")
-    # A typed emoji arrives with no keystroke at all, so it must be pasted.
-    assert not human.would_type("Which word is Caribbean? \U0001F334")
+def test_a_line_splits_into_hashtags_and_the_rest():
+    line = "Лето, (#солнце), #море#пляж \U0001F334 #sea! a#b # #_x1"
+    parts = human.caption_parts(line)
+    assert "".join(part for _, part in parts) == line
+    assert [part for tag, part in parts if tag] == ["#солнце", "#море", "#пляж", "#sea", "#_x1"]
+    assert human.hashtags("one #a\n#b\n\nnone") == ["#a", "#b"]
 
 
 def test_text_splits_into_what_a_keyboard_can_produce_and_what_it_cannot():
@@ -92,18 +86,6 @@ def test_text_splits_into_what_a_keyboard_can_produce_and_what_it_cannot():
     assert "".join(run for _, run in runs) == "Which word? \U0001F334 Six words."
     assert [typable for typable, _ in runs] == [True, False, True]
     assert human.segments("plain ascii only") == [(True, "plain ascii only")]
-
-
-def test_clipboard_round_trip_and_restore():
-    tools = human.clipboard_tools()
-    if not tools or not all(shutil.which(tool[0]) for tool in tools) or (sys.platform.startswith("linux") and not os.environ.get("WAYLAND_DISPLAY")):
-        pytest.skip("no clipboard here; enter_text falls back to typing")
-    before = human.read_clipboard()
-    assert human.write_clipboard("caribbean awesome probe")
-    assert human.read_clipboard() == "caribbean awesome probe"
-    if before is not None:
-        human.write_clipboard(before)
-        assert human.read_clipboard() == before
 
 
 def test_no_fabricated_browser_events_in_the_publisher():

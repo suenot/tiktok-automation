@@ -18,20 +18,19 @@ the browser and carries isTrusted: true.
 Typing is not always the human answer either. Typing "a<palm emoji>b"
 produced three input events but only two keydowns: a character outside ASCII
 arrives without a keystroke. That is not a flaw to hide — it is exactly what
-an emoji picker produces for a real person. So `enter_text` types the ASCII
+an emoji picker produces for a real person. So `enter_caption` types the ASCII
 runs and inserts the rest, which is the trace a person at this keyboard
 leaves.
 
-A real clipboard paste is a closer imitation still for a long caption: it
-reaches a DraftJS editor's React state exactly as typing does, and the page
-sees `isTrusted: true` with a genuine `DataTransfer`, where a driver's
-`insert_text` leaves `insertText` and no paste event at all — the same
-signature as `fill`. It is off by default anyway, because the clipboard
-belongs to whoever else is using the machine; see `paste`.
+The clipboard stays out of it. It belongs to whoever else is using the
+machine, and a caption pasted in one piece keeps its hashtags as plain text:
+Studio makes a hashtag only from a choice in its suggestion list.
 """
 import random
-import subprocess
 import sys
+import unicodedata
+
+from .errors import PublishError
 
 # A hand does not hold an interval. It produces a tight cluster of fast
 # strokes with a long tail to the right, so the base is log-normal rather than
@@ -67,14 +66,25 @@ PRESS_MS = (55, 130)
 AIM_MS = (90, 260)
 SETTLE_MS = (250, 900)
 MESSAGE_LIMIT_MS = 45_000       # all the pauses of one typed message together
-PASTE_READ_MS = 400              # let the browser read the clipboard before restoring it
+CAPTION_LIMIT_MS = 100_000      # and of one caption, without the waits for hashtags
 
-# Longer than a person would retype from memory; captions live well above it.
-TYPED_LIMIT = 120
-
-PASTE_KEY = "Meta+V" if sys.platform == "darwin" else "Control+V"
-_CLIPBOARD = {"darwin": (["pbcopy"], ["pbpaste"]),
-              "linux": (["wl-copy"], ["wl-paste", "--no-newline"])}
+END_KEY = "Meta+ArrowDown" if sys.platform == "darwin" else "Control+End"
+SUGGESTIONS = ".mention-list-popover [role=option]"
+# The first line of every suggestion, and whether Enter would choose it.
+OFFERED = "all => all.map(e => [e.innerText.split('\\n')[0].trim(), e.className.includes('focused')])"
+# How far into its line the caret is, in the units of the page.
+CARET = """() => {
+  const {anchorNode: node, anchorOffset: offset} = getSelection();
+  const block = node && (node.nodeType === 3 ? node.parentElement : node).closest('[data-block]');
+  if (!block) return null;
+  const before = document.createRange();
+  before.setStart(block, 0);
+  before.setEnd(node, offset);
+  return before.toString().length;
+}"""
+SUGGESTED_WITHIN = 10_000        # ms for Studio's search to offer a hashtag
+ASK_AGAIN = 14                   # quarters of a second after which the list is asked for again
+LIST_OPENS_WITHIN = 3_000        # ms after which a list that did not open stays closed
 
 
 def _cursor(page):
@@ -173,7 +183,7 @@ def plan(text, rng=random):
     return steps
 
 
-async def type_text(page, text, rng=random):
+async def type_text(page, text, rng=random, pace=1):
     """Type one character at a time, at a pace that varies the way a hand does.
 
     Including the occasional wrong key, taken back immediately; see `plan`.
@@ -183,90 +193,12 @@ async def type_text(page, text, rng=random):
             await page.keyboard.press("Backspace")
         else:
             await page.keyboard.type(key)
-        await page.wait_for_timeout(delay)
+        await page.wait_for_timeout(delay * pace)
 
 
 async def settle(page, rng=random):
     """Pause the way a person does between finishing one control and the next."""
     await page.wait_for_timeout(rng.randint(*SETTLE_MS))
-
-
-def would_type(text):
-    """Would a person type this from memory, or paste it from somewhere?
-
-    Short, single-line, plain ASCII is typed. Anything longer, anything with a
-    line break, and anything outside ASCII is pasted, because typing it leaves
-    a trace no hand leaves: half an hour of flawless keystrokes, or characters
-    that arrive with no keystroke at all.
-    """
-    return len(text) <= TYPED_LIMIT and "\n" not in text and text.isascii()
-
-
-def clipboard_tools():
-    """The write and read commands for this platform, or None if there are none."""
-    return _CLIPBOARD.get("linux" if sys.platform.startswith("linux") else sys.platform)
-
-
-def read_clipboard():
-    tools = clipboard_tools()
-    if not tools:
-        return None
-    try:
-        done = subprocess.run(tools[1], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
-
-
-def write_clipboard(text):
-    tools = clipboard_tools()
-    if not tools:
-        return False
-    try:
-        return subprocess.run(tools[0], input=text, text=True, timeout=5).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-async def paste(page, text, rng=random):
-    """Paste through the system clipboard, so the browser raises the event.
-
-    The clipboard is global: between writing our text and pressing the paste
-    key, the person at the keyboard or another agent can copy something of
-    their own, and what lands in the field would be theirs. A caption field
-    that receives a password does not keep it private, because a draft editor
-    saves what it holds.
-
-    So the clipboard is re-read immediately before the key and the paste is
-    abandoned if it is no longer ours, which leaves a window of microseconds
-    rather than the half-second the write-then-press sequence used to span,
-    and the caller reads the control back afterwards either way. The previous
-    text is restored only when the clipboard still holds ours, so a copy made
-    while we worked is never overwritten. Clipboard contents that are not text
-    still cannot be preserved.
-
-    Returns True when the paste key was pressed.
-    """
-    previous = read_clipboard()
-    if not write_clipboard(text):
-        return False
-    pressed = False
-    try:
-        await page.wait_for_timeout(rng.randint(120, 320))
-        if read_clipboard() != text:
-            # Someone else wrote to the clipboard while we waited. Pressing the
-            # paste key now would put their content into this field.
-            return False
-        await page.keyboard.press(PASTE_KEY)
-        pressed = True
-        await page.wait_for_timeout(PASTE_READ_MS)
-    finally:
-        # Put the old text back, but never over someone else's newer copy: if
-        # the clipboard no longer holds ours, a person or another process
-        # wrote to it while we worked, and theirs is the one that matters.
-        if previous is not None and read_clipboard() == text:
-            write_clipboard(previous)
-    return pressed
 
 
 def segments(text):
@@ -292,50 +224,115 @@ def segments(text):
     return runs
 
 
-async def type_segments(page, text, rng=random):
-    """Type what a keyboard types, insert what a picker inserts."""
-    for typable, run in segments(text):
-        if typable:
-            await type_text(page, run, rng)
-        else:
-            await page.keyboard.insert_text(run)
-            await page.wait_for_timeout(rng.randint(180, 520))
+def _in_word(character):
+    return character == "_" or unicodedata.category(character)[0] in "LMN"
 
 
-async def enter_text(page, locator, text, rng=random, read_back=None, allow_clipboard=True):
-    """Put text into a control the way a person would, and say which way that was.
+def caption_parts(line):
+    """One line as (is_hashtag, text) pairs. A hashtag is # with letters, digits or _ after it, and nothing of a word before it."""
+    parts, start, index = [], 0, 0
+    while index < len(line):
+        end = index + 1
+        if line[index] == "#" and (index == start or not _in_word(line[index - 1])):
+            while end < len(line) and _in_word(line[end]):
+                end += 1
+            if end > index + 1:
+                if start < index:
+                    parts.append((False, line[start:index]))
+                parts.append((True, line[index:end]))
+                start = end
+        index = end
+    if start < len(line):
+        parts.append((False, line[start:]))
+    return parts
 
-    Nobody composes a caption in the upload form. They write it beforehand and
-    paste it, and the upload form sees a paste. So text that a person would
-    not retype from memory — anything long, multi-line, or outside ASCII — is
-    pasted through the system clipboard, which is the only way to produce the
-    paste event a browser raises for a person. Short single-line ASCII, a
-    title or a link, is typed.
 
-    `allow_clipboard=False` forces typing for a caller that must not touch the
-    clipboard at all. The clipboard is global, so `paste` re-reads it
-    immediately before the key and abandons the paste if it is no longer ours,
-    and restores the previous text only if nobody else has written since.
+def hashtags(text):
+    return [part for line in text.split("\n") for tag, part in caption_parts(line) if tag]
 
-    `read_back` is an async callable returning what the control now holds.
-    It is what makes the clipboard path recoverable: a browser without access
-    to the system clipboard, a headless one among them, swallows the paste key
-    silently and leaves the field empty. When the text did not land, the
-    control is cleared and typed into instead. The one thing never done here,
-    on any path, is fabricating an event.
+
+async def enter_caption(page, text, rng=random):
+    """Write a caption into Studio's focused, empty description, and choose every hashtag from the list Studio offers for it.
+
+    Only a chosen hashtag becomes a link in the published post; the same
+    characters typed or pasted stay plain text. A line is written first and its
+    hashtags are chosen afterwards, the last one first: the editor loses text
+    outside ASCII that is inserted after a chosen hashtag.
     """
-    await click(page, locator, rng)
-    await settle(page, rng)
-    if allow_clipboard and not would_type(text) and await paste(page, text, rng):
-        if read_back is None or await read_back() == text:
-            return "pasted"
-        await locator.press("ControlOrMeta+A")
-        await locator.press("Backspace")
-        await page.wait_for_timeout(120)
-        await type_segments(page, text, rng)
-        return "typed-after-paste-was-not-received"
-    await type_segments(page, text, rng)
-    return "typed"
+    pace = min(1, CAPTION_LIMIT_MS / max(1, sum(intervals(text, rng))))
+    for number, line in enumerate(text.split("\n")):
+        if number:
+            await page.keyboard.press("Enter")
+            await page.wait_for_timeout(rng.randint(*LINE_BREAK_MS) * pace)
+        parts, written, places = caption_parts(line), "", []
+        for index, (tag, part) in enumerate(parts):
+            written += part
+            if tag:
+                # Studio takes everything up to the next space for the hashtag, a comma too.
+                apart = index + 1 < len(parts) and not parts[index + 1][1].startswith(" ")
+                places.append((part, _units(written), apart))
+                written += " " * apart
+        if written.isascii():
+            await type_text(page, written, rng, pace)
+        else:
+            # A whole line inserted into an empty one breaks the editor and, about one time in six, takes the page down.
+            await page.keyboard.insert_text(written[0])
+            await page.wait_for_timeout(100)
+            await page.keyboard.press("ArrowRight")  # the caret stays in front of that character
+            await page.wait_for_timeout(rng.randint(180, 320))
+            await page.keyboard.insert_text(written[1:])
+            await page.wait_for_timeout(rng.randint(180, 320))
+            await page.keyboard.press(END_KEY)
+            await page.wait_for_timeout(rng.randint(180, 520))
+        for tag, end, apart in reversed(places):
+            await _choose_hashtag(page, tag, end, apart, rng)
+        if places:
+            await page.keyboard.press(END_KEY)
+        if parts and not parts[-1][0] and any(mark in line.rsplit(" ", 1)[-1] for mark in "#@"):
+            await _close_suggestions(page)  # with the list open, Enter would choose from it
+
+
+def _units(text):
+    """The length a page counts, in which an emoji can be two."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+async def _choose_hashtag(page, tag, end, apart, rng):
+    """Move the caret back to the end of the hashtag, which opens the list, and choose the hashtag there."""
+    while (await page.evaluate(CARET) or 0) > end:
+        await page.keyboard.press("ArrowLeft")
+        await page.wait_for_timeout(rng.randint(15, 45))
+    for turn in range(1, 1 + SUGGESTED_WITHIN // 250):
+        await page.wait_for_timeout(250)
+        if turn % ASK_AGAIN == 0:  # now and then the list comes without the hashtag itself; moving the caret asks for it again
+            await page.keyboard.press("ArrowLeft")
+            await page.wait_for_timeout(rng.randint(300, 600))
+            await page.keyboard.press("ArrowRight")
+            continue
+        names = await page.locator(SUGGESTIONS).evaluate_all(OFFERED)
+        if [tag, True] in names:
+            break
+        if [tag, False] in names:
+            await page.keyboard.press("ArrowDown")
+    else:
+        raise PublishError("HASHTAG_NOT_ACCEPTED", "Studio did not offer every hashtag of the caption, so it would stay plain text.", 3)
+    await page.wait_for_timeout(rng.randint(120, 320))
+    await page.keyboard.press("Enter")
+    await page.wait_for_timeout(rng.randint(250, 500))
+    if (await page.evaluate(CARET) or 0) > end:
+        await page.keyboard.press("Backspace")  # the space Studio puts after a hashtag that ends its line
+    if apart:
+        await page.keyboard.press("Delete")
+    await page.wait_for_timeout(rng.randint(120, 320))
+
+
+async def _close_suggestions(page):
+    for _ in range(LIST_OPENS_WITHIN // 250):
+        if await page.locator(SUGGESTIONS).count():
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(250)
+            return
+        await page.wait_for_timeout(250)
 
 
 async def type_message(page, text, rng=random):
@@ -346,13 +343,20 @@ async def type_message(page, text, rng=random):
     is no way around it, because the editor drops the line breaks in it. The
     clipboard stays out of it: it is global, and a message is private. A long
     message keeps the rhythm and is typed faster.
+
+    The caret stays in front of a character outside ASCII that starts a line,
+    so ArrowRight moves it on; at the end of the text that key does nothing.
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     pauses = intervals(text, rng)
     pace = min(1, MESSAGE_LIMIT_MS / max(1, sum(pauses)))
+    previous = "\n"
     for character, pause in zip(text, pauses):
         if character == "\n":
             await page.keyboard.press("Control+m")
         else:
             await page.keyboard.type(character)
+            if previous == "\n" and not character.isascii():
+                await page.keyboard.press("ArrowRight")
+        previous = character
         await page.wait_for_timeout(pause * pace)

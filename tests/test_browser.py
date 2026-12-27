@@ -62,7 +62,7 @@ async def test_observed_editor_controls_and_onboarding(page, tmp_path):
       <div class="tutorial-tooltip"><span>New editing features added</span>
         <button onclick="this.parentElement.remove()">Got it</button></div>
       <div data-e2e="cover_container"><div>Edit cover</div></div>
-      <div contenteditable="true" role="combobox" class="public-DraftEditor-content" style="white-space:pre-wrap" onpaste="event.preventDefault();this.textContent=event.clipboardData.getData('text/plain')"></div>
+      <div contenteditable="true" role="combobox" class="public-DraftEditor-content" style="white-space:pre-wrap"><div data-block="true"><br></div></div>
       <span id="audience-label">Who can see this post</span>
       <button role="combobox" aria-labelledby="audience-label">Everyone</button>
       <div data-e2e="aigc_container"><span>AI-generated content</span>
